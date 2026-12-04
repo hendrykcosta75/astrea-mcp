@@ -268,7 +268,7 @@ function errorMessage(data: unknown): string | undefined {
 export function redact(obj: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
-    out[k] = /session|token|pass|secret/i.test(k) ? "[oculto]" : v;
+    out[k] = /session|token|pass|secret|hash/i.test(k) ? "[oculto]" : v;
   }
   return out;
 }

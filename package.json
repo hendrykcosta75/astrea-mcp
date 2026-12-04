@@ -3,16 +3,23 @@
   "version": "0.1.0",
   "description": "Conector MCP (Model Context Protocol) não oficial para o Astrea (Aurum), autenticado por login.",
   "type": "module",
-  "bin": { "astrea-mcp": "dist/index.js" },
+  "bin": {
+    "astrea-mcp": "dist/index.js"
+  },
   "main": "dist/index.js",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "tsc --watch",
-    "check-login": "node --env-file=.env dist/check-login.js"
+    "check-login": "node --env-file=.env dist/check-login.js",
+    "smoke": "node --env-file=.env dist/smoke.js"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
