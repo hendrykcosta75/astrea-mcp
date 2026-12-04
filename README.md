@@ -52,7 +52,7 @@ claude mcp add astrea -- node --env-file=/caminho/para/astrea-mcp/.env /caminho/
 
 ## Ferramentas
 
-Todas foram testadas contra a API real (criar → editar → ler → excluir, com limpeza no final).
+São 92 ferramentas. O `npm run smoke` testa todas contra a API real (criar → editar → ler → excluir, com limpeza no final): 132/132 OK na versão 0.3.0. As exceções estão nas limitações abaixo.
 
 | Área | Leitura | Escrita |
 |---|---|---|
