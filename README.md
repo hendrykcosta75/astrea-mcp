@@ -90,6 +90,7 @@ Limitações conhecidas:
 ```bash
 npm run smoke            # leitura + escrita (cria e apaga registros "TESTE MCP")
 npm run smoke -- --read  # somente leitura
+npm run smoke -- --cleanup  # só remove sobras "TESTE MCP" de execuções interrompidas
 ```
 
 ## Como a API funciona

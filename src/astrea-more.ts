@@ -427,7 +427,7 @@ export class AstreaMore extends Astrea {
     // A API responde 204 sem corpo: devolve o registro criado buscando no processo.
     const list = (await this.listHonoraries(input.caseId)) as Obj;
     const found = ((list.honoraries as Obj[]) ?? []).find((h) => h.description === input.description);
-    return found ? { id: String(found.id), ...found } : { created: true };
+    return found ? { ...found, id: String(found.id) } : { created: true };
   }
 
   async getHonorary(id: string) {
@@ -452,7 +452,7 @@ export class AstreaMore extends Astrea {
     });
     const list = (await this.listExpenses(input.caseId)) as Obj;
     const found = ((list.expenses as Obj[]) ?? []).find((x) => x.description === input.description);
-    return found ? { id: String(found.id), ...found } : { created: true };
+    return found ? { ...found, id: String(found.id) } : { created: true };
   }
 
   async getExpense(id: string) {
@@ -486,7 +486,7 @@ export class AstreaMore extends Astrea {
     });
     const list = (await this.listTimesheets(input.caseId)) as Obj;
     const found = ((list.dtos as Obj[]) ?? []).find((x) => x.description === input.description);
-    return found ? { id: String(found.id), ...found } : { created: true };
+    return found ? { ...found, id: String(found.id) } : { created: true };
   }
 
   async saveActivityType(input: { id?: string; name: string; description?: string; value: number }) {

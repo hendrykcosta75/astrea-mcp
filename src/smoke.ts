@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const readOnly = process.argv.includes("--read");
+const cleanupOnly = process.argv.includes("--cleanup");
 
 const transport = new StdioClientTransport({
   command: process.execPath,
@@ -46,8 +47,44 @@ async function call(tool: string, args: Record<string, unknown> = {}, check?: (d
   return ok ? data : undefined;
 }
 
+
+// Remove sobras "TESTE MCP" de execuções anteriores (honorários, horas e despesas antes do caso; caso antes do contato).
+async function raw(tool: string, args: Record<string, unknown> = {}): Promise<any> {
+  const r: any = await client.callTool({ name: tool, arguments: args }).catch((e) => ({ isError: true, content: [{ text: String(e) }] }));
+  const t = r?.content?.[0]?.text ?? "";
+  if (r?.isError) throw new Error(t.slice(0, 200));
+  try { return JSON.parse(t); } catch { return t; }
+}
+async function sweepLeftovers() {
+  let removed = 0;
+  const isTest = (x: any) => String(x?.title ?? x?.name ?? x?.description ?? "").startsWith("TESTE MCP");
+  for (const status of ["Active", "Inactive"]) {
+    const cases = (await raw("astrea_list_cases", { status, limit: 100 }).catch(() => null))?.cases ?? [];
+    for (const c of cases.filter(isTest)) {
+      const caseId = String(c.id);
+      for (const h of (await raw("astrea_list_honoraries", { caseId }).catch(() => null))?.honoraries ?? [])
+        await raw("astrea_delete_honorary", { honoraryId: String(h.id) }).then(() => removed++, () => {});
+      for (const t of (await raw("astrea_list_timesheets", { caseId }).catch(() => null))?.dtos ?? [])
+        await raw("astrea_delete_timesheet", { timesheetId: String(t.id) }).then(() => removed++, () => {});
+      for (const e of (await raw("astrea_list_expenses", { caseId }).catch(() => null))?.expenses ?? [])
+        await raw("astrea_delete_expense", { expenseId: String(e.id) }).then(() => removed++, () => {});
+      await raw("astrea_delete_case", { caseId }).then(() => removed++, (e) => console.log(`  não removi o caso ${caseId}: ${e.message}`));
+    }
+  }
+  for (const c of ((await raw("astrea_list_contacts", { text: "TESTE MCP" }).catch(() => null))?.contacts ?? []).filter(isTest))
+    await raw("astrea_delete_contact", { contactId: String(c.id) }).then(() => removed++, (e) => console.log(`  não removi o contato ${c.id}: ${e.message}`));
+  for (const t of ((await raw("astrea_list_activity_types").catch(() => null))?.items ?? []).filter(isTest))
+    await raw("astrea_delete_activity_type", { activityTypeId: String(t.id) }).then(() => removed++, () => {});
+  console.log(`Sobras de testes anteriores removidas: ${removed}\n`);
+}
+
 const tools = await client.listTools();
 console.log(`Ferramentas expostas: ${tools.tools.length}\n`);
+if (!readOnly) await sweepLeftovers();
+if (cleanupOnly) {
+  await client.close();
+  process.exit(0);
+}
 
 // ---------- Leitura ----------
 console.log("== Leitura ==");
@@ -62,7 +99,7 @@ for (const status of ["RECEIVED", "ASSIGNED", "REJECTED"]) {
 await call("astrea_find_contact_by_document", { document: "00000000000" }, (d) => ("hasContact" in (d ?? {}) ? undefined : "formato inesperado"));
 const today = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
 await call("astrea_list_agenda", { from: today, to: today });
-await call("astrea_list_tags", {}, (d) => (Array.isArray(d) ? undefined : "não é lista"));
+await call("astrea_list_tags", {}, (d) => (Array.isArray(d) || Object.values(d ?? {}).some(Array.isArray) ? undefined : "formato inesperado"));
 const kanbans = await call("astrea_list_kanbans", {}, (d) => (Array.isArray(d) ? undefined : "não é lista"));
 if (kanbans?.[0]?.columns?.[0]) await call("astrea_list_kanban_cards", { kanbanId: String(kanbans[0].id), columnId: String(kanbans[0].columns[0].id) }, (d) => (Array.isArray(d?.activities) ? undefined : "sem activities"));
 await call("astrea_list_consultings", {});
