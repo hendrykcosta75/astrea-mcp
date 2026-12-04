@@ -17,7 +17,12 @@ export interface AstreaConfig {
   password: string;
   otp?: string;
   apiDomain: string;
+  userAgent: string;
 }
+
+/** O Astrea bloqueia (403) requisições sem User-Agent de navegador. */
+export const DEFAULT_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 export interface AstreaSession {
   token: string;
@@ -58,6 +63,7 @@ export class AstreaClient {
       password,
       otp: env.ASTREA_OTP || undefined,
       apiDomain: (env.ASTREA_API_DOMAIN || "https://app.astrea.net.br").replace(/\/+$/, ""),
+      userAgent: env.ASTREA_USER_AGENT || DEFAULT_USER_AGENT,
     });
   }
 
@@ -199,7 +205,9 @@ export class AstreaClient {
     headers: Record<string, string> = {},
   ): Promise<Response> {
     const h: Record<string, string> = {
-      Accept: "application/json",
+      Accept: "application/json, text/plain, */*",
+      "User-Agent": this.config.userAgent,
+      "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
       Origin: "https://astrea.net.br",
       Referer: "https://astrea.net.br/",
       ...headers,
