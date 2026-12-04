@@ -4,18 +4,18 @@
  */
 import { AstreaClient } from "./client.js";
 
-type Obj = Record<string, any>;
+export type Obj = Record<string, any>;
 
 const TZ_OFFSET = "-03:00"; // horário de Brasília
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
 /** "2026-12-08" + "10:30" (horário de Brasília) -> ISO UTC */
-function toIso(date: string, time = "00:00"): string {
+export function toIso(date: string, time = "00:00"): string {
   return new Date(`${date}T${time}:00${TZ_OFFSET}`).toISOString();
 }
 
-function nowBrasilia(): { date: string; time: string } {
+export function nowBrasilia(): { date: string; time: string } {
   const d = new Date(Date.now() - 3 * 3600_000);
   return {
     date: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`,
@@ -23,7 +23,7 @@ function nowBrasilia(): { date: string; time: string } {
   };
 }
 
-function htmlParagraph(text: string): string {
+export function htmlParagraph(text: string): string {
   if (/^\s*</.test(text)) return text;
   const esc = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return esc
@@ -392,4 +392,4 @@ export class Astrea {
   }
 }
 
-const enc = encodeURIComponent;
+export const enc = encodeURIComponent;
