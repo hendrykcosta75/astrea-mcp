@@ -3,12 +3,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { AstreaClient, AstreaError, redact } from "./client.js";
+import { Astrea } from "./astrea.js";
 
 const client = AstreaClient.fromEnv();
+const astrea = new Astrea(client);
 
-const server = new McpServer({ name: "astrea", version: "0.1.0" });
-
-const enc = encodeURIComponent;
+const server = new McpServer({ name: "astrea", version: "0.2.0" });
 
 function ok(data: unknown) {
   const text = typeof data === "string" ? data : JSON.stringify(data ?? null, null, 2);
@@ -33,224 +33,251 @@ async function run(fn: () => Promise<unknown>) {
   }
 }
 
-async function userIdOr(id?: string): Promise<string> {
-  if (id) return id;
-  const s = await client.getSession();
-  if (!s.userId) throw new Error("Não foi possível descobrir o userId da sessão; informe userId.");
-  return s.userId;
+const READ = { readOnlyHint: true, openWorldHint: true } as const;
+const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: true } as const;
+const DELETE = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
+
+const id = (what: string) => z.string().describe(`ID ${what} no Astrea`);
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Data no formato AAAA-MM-DD");
+const time = z.string().regex(/^\d{2}:\d{2}$/).describe("Hora no formato HH:MM (horário de Brasília)");
+
+function tool<S extends z.ZodRawShape>(
+  name: string,
+  title: string,
+  description: string,
+  inputSchema: S,
+  annotations: typeof READ | typeof WRITE | typeof DELETE,
+  fn: (args: z.objectOutputType<S, z.ZodTypeAny>) => Promise<unknown>,
+) {
+  (server.registerTool as any)(name, { title, description, inputSchema, annotations }, (args: any) => run(() => fn(args)));
 }
 
-const readOnly = { readOnlyHint: true, openWorldHint: true } as const;
+// ======================= Geral =======================
 
-// ---------- Sessão ----------
+tool("astrea_whoami", "Usuário logado", "Dados do usuário autenticado no Astrea (sem tokens).", {}, READ,
+  async () => redact((await client.getSession()).user));
 
-server.registerTool(
-  "astrea_whoami",
+tool("astrea_list_users", "Usuários do escritório",
+  "Lista os usuários ativos do escritório (IDs usados como responsáveis).", {}, READ,
+  () => astrea.listUsers());
+
+tool("astrea_search", "Busca geral",
+  "Busca por texto em processos, casos, contatos (nome ou CPF/CNPJ), tarefas, prazos, compromissos e audiências. " +
+  "Retorna objectId e type (C_CASE, C_CONTACT, ...).",
+  { text: z.string().min(1), limit: z.number().int().min(1).max(50).default(15) }, READ,
+  ({ text, limit }) => astrea.search(text, limit));
+
+// ======================= Processos e casos =======================
+
+tool("astrea_list_cases", "Listar processos e casos",
+  "Lista processos e casos do escritório, ordenados pela última movimentação. Use `cursor` da resposta para paginar.",
   {
-    title: "Usuário logado",
-    description: "Mostra os dados do usuário autenticado no Astrea (sem o token de sessão).",
-    inputSchema: {},
-    annotations: readOnly,
-  },
-  () => run(async () => redact((await client.getSession()).user)),
-);
+    status: z.enum(["Active", "Inactive"]).default("Active"),
+    limit: z.number().int().min(1).max(100).default(30),
+    cursor: z.string().optional(),
+  }, READ,
+  (a) => astrea.listCases(a));
 
-server.registerTool(
-  "astrea_list_active_users",
+tool("astrea_get_case", "Detalhes do processo/caso", "Detalhes de um processo ou caso.",
+  { caseId: id("do processo/caso") }, READ, ({ caseId }) => astrea.getCase(caseId));
+
+tool("astrea_get_case_customers", "Clientes do processo/caso", "Clientes vinculados a um processo/caso.",
+  { caseId: id("do processo/caso") }, READ, ({ caseId }) => astrea.getCaseCustomers(caseId));
+
+tool("astrea_list_case_events", "Atividades do processo/caso",
+  "Lista tarefas, compromissos, prazos ou audiências de um processo/caso.",
   {
-    title: "Usuários ativos do escritório",
-    description: "Lista os usuários ativos do escritório (úteis como responsáveis por tarefas/prazos).",
-    inputSchema: {},
-    annotations: readOnly,
-  },
-  () => run(() => client.request("GET", "/suggests/active-users")),
-);
+    caseId: id("do processo/caso"),
+    type: z.enum(["TASK", "APPOINTMENT", "DEADLINE", "HEARING"]).describe("TASK=tarefas, APPOINTMENT=compromissos, DEADLINE=prazos, HEARING=audiências"),
+    cursor: z.string().optional(),
+  }, READ,
+  ({ caseId, type, cursor }) => astrea.listCaseEvents(caseId, type, cursor));
 
-// ---------- Processos / casos ----------
-
-server.registerTool(
-  "astrea_query_cases",
+tool("astrea_create_case", "Criar caso",
+  "Cria um caso (não judicial) vinculado a um cliente. O caso é criado como privado.",
   {
-    title: "Buscar processos e casos",
-    description:
-      "Consulta a lista de processos/casos (POST /case/query). O corpo é repassado como está; " +
-      "use os mesmos filtros que o app web envia (ex.: { userId, query, limit, cursor }).",
-    inputSchema: { filters: z.record(z.any()).default({}).describe("Corpo JSON da consulta") },
-    annotations: readOnly,
-  },
-  ({ filters }) =>
-    run(async () => {
-      const body = { userId: (await client.getSession()).userId, limit: 20, ...filters };
-      return client.request("POST", "/case/query", body);
-    }),
-);
+    title: z.string().min(1),
+    customerId: id("do contato cliente"),
+    description: z.string().optional(),
+    observation: z.string().optional(),
+    responsibleId: z.string().optional().describe("ID do usuário responsável (padrão: você)"),
+  }, WRITE,
+  (a) => astrea.createCase(a));
 
-server.registerTool(
-  "astrea_get_case",
+tool("astrea_update_case", "Editar processo/caso",
+  "Altera título, descrição, observações ou responsável de um processo/caso. Campos omitidos não mudam.",
   {
-    title: "Detalhes do processo/caso",
-    description: "Retorna os detalhes de um processo ou caso pelo ID (GET /case/:id/details).",
-    inputSchema: { caseId: z.string().describe("ID do processo/caso no Astrea") },
-    annotations: readOnly,
-  },
-  ({ caseId }) => run(() => client.request("GET", `/case/${enc(caseId)}/details`)),
-);
+    caseId: id("do processo/caso"),
+    title: z.string().optional(),
+    description: z.string().optional(),
+    observation: z.string().optional(),
+    responsibleId: z.string().optional(),
+  }, WRITE,
+  ({ caseId, ...changes }) => astrea.updateCase(caseId, changes));
 
-server.registerTool(
-  "astrea_get_case_customers",
+tool("astrea_delete_case", "Excluir processo/caso",
+  "Exclui um processo/caso. AÇÃO DESTRUTIVA: confirme com o usuário antes.",
+  { caseId: id("do processo/caso") }, DELETE, ({ caseId }) => astrea.deleteCase(caseId));
+
+// ======================= Andamentos =======================
+
+tool("astrea_get_case_history", "Andamentos do processo/caso",
+  "Histórico de andamentos (automáticos e manuais) de um processo/caso.",
+  { caseId: id("do processo/caso") }, READ, ({ caseId }) => astrea.getCaseHistory(caseId));
+
+tool("astrea_get_history", "Detalhe do andamento", "Retorna um andamento pelo ID.",
+  { historyId: id("do andamento") }, READ, ({ historyId }) => astrea.getHistory(historyId));
+
+tool("astrea_add_history", "Adicionar andamento manual",
+  "Registra um andamento (histórico manual) em um processo/caso. Data/hora padrão: agora.",
+  { caseId: id("do processo/caso"), text: z.string().min(1), date: date.optional(), time: time.optional() }, WRITE,
+  (a) => astrea.saveHistory(a));
+
+tool("astrea_update_history", "Editar andamento manual",
+  "Altera o texto/data de um andamento manual existente.",
+  { historyId: id("do andamento"), caseId: id("do processo/caso"), text: z.string().min(1), date: date.optional(), time: time.optional() }, WRITE,
+  ({ historyId, ...a }) => astrea.saveHistory({ ...a, id: historyId }));
+
+tool("astrea_delete_history", "Excluir andamento",
+  "Exclui um andamento. AÇÃO DESTRUTIVA: confirme com o usuário antes.",
+  { historyId: id("do andamento") }, DELETE, ({ historyId }) => astrea.deleteHistory(historyId));
+
+// ======================= Contatos =======================
+
+tool("astrea_list_contacts", "Listar/buscar contatos",
+  "Lista contatos do escritório, opcionalmente filtrando por texto (nome, apelido, nome fantasia).",
+  { text: z.string().default(""), limit: z.number().int().min(1).max(100).default(30), cursor: z.string().optional() }, READ,
+  ({ text, limit, cursor }) => astrea.listContacts(text, { limit, cursor }));
+
+tool("astrea_get_contact", "Detalhes do contato", "Detalhes de um contato.",
+  { contactId: id("do contato") }, READ, ({ contactId }) => astrea.getContact(contactId));
+
+tool("astrea_find_contact_by_document", "Contato por CPF/CNPJ", "Procura contato pelo CPF/CNPJ.",
+  { document: z.string().min(11) }, READ, ({ document }) => astrea.findContactByDocument(document));
+
+tool("astrea_create_contact", "Criar contato", "Cria um contato (pessoa física ou jurídica).",
   {
-    title: "Clientes do processo/caso",
-    description: "Lista os clientes vinculados a um processo/caso.",
-    inputSchema: { caseId: z.string() },
-    annotations: readOnly,
-  },
-  ({ caseId }) => run(() => client.request("GET", `/case/${enc(caseId)}/customers`)),
-);
+    name: z.string().min(1),
+    kind: z.enum(["PERSON", "COMPANY"]).default("PERSON").describe("PERSON=pessoa física, COMPANY=pessoa jurídica"),
+    email: z.string().email().optional(),
+    phone: z.string().optional(),
+  }, WRITE,
+  (a) => astrea.createContact(a));
 
-server.registerTool(
-  "astrea_get_case_history",
+tool("astrea_update_contact", "Editar contato",
+  "Altera nome, e-mail ou telefone de um contato. E-mail/telefone informados substituem os atuais.",
+  { contactId: id("do contato"), name: z.string().optional(), email: z.string().email().optional(), phone: z.string().optional() }, WRITE,
+  ({ contactId, ...c }) => astrea.updateContact(contactId, c));
+
+tool("astrea_delete_contact", "Excluir contato",
+  "Exclui um contato (o Astrea recusa se ele estiver vinculado a processos). AÇÃO DESTRUTIVA: confirme antes.",
+  { contactId: id("do contato") }, DELETE, ({ contactId }) => astrea.deleteContact(contactId));
+
+// ======================= Tarefas =======================
+
+tool("astrea_list_task_lists", "Listas de tarefas", "Listas de tarefas do usuário.", {}, READ,
+  () => astrea.listTaskLists());
+
+tool("astrea_get_task", "Detalhe da tarefa", "Detalhes e comentários de uma tarefa.",
+  { taskId: id("da tarefa") }, READ, ({ taskId }) => astrea.getTask(taskId));
+
+tool("astrea_create_task", "Criar tarefa",
+  "Cria uma tarefa, opcionalmente vinculada a um processo/caso. Prioridade: 2 = baixa (padrão).",
   {
-    title: "Andamentos do processo (resumo)",
-    description: "Resumo do histórico/andamentos de um processo ou caso.",
-    inputSchema: { caseId: z.string() },
-    annotations: readOnly,
-  },
-  ({ caseId }) => run(() => client.request("GET", `/historical/${enc(caseId)}/resume`)),
-);
+    description: z.string().min(1),
+    dueDate: date.optional().describe("Data (AAAA-MM-DD); padrão: hoje"),
+    caseId: z.string().optional(),
+    responsibleId: z.string().optional(),
+    priority: z.number().int().min(0).max(3).optional(),
+    taskListId: z.string().optional(),
+  }, WRITE,
+  (a) => astrea.createTask(a));
 
-server.registerTool(
-  "astrea_query_history",
+tool("astrea_update_task", "Editar tarefa", "Altera descrição, data, responsável ou prioridade de uma tarefa.",
   {
-    title: "Consultar históricos",
-    description:
-      "Consulta históricos/andamentos com filtros (POST /historical/query-history). Corpo repassado como está.",
-    inputSchema: { filters: z.record(z.any()).default({}) },
-    annotations: readOnly,
-  },
-  ({ filters }) => run(() => client.request("POST", "/historical/query-history", filters)),
-);
+    taskId: id("da tarefa"),
+    description: z.string().optional(),
+    dueDate: date.optional(),
+    responsibleId: z.string().optional(),
+    priority: z.number().int().min(0).max(3).optional(),
+  }, WRITE,
+  ({ taskId, ...c }) => astrea.updateTask(taskId, c));
 
-server.registerTool(
-  "astrea_get_case_tasks",
+tool("astrea_set_task_done", "Concluir/reabrir tarefa", "Marca uma tarefa como concluída (done=true) ou reabre (done=false).",
+  { taskId: id("da tarefa"), done: z.boolean().default(true) }, WRITE,
+  ({ taskId, done }) => astrea.setTaskDone(taskId, done));
+
+tool("astrea_delete_task", "Excluir tarefa",
+  "Exclui uma tarefa (vai para a lixeira do Astrea). AÇÃO DESTRUTIVA: confirme antes.",
+  { taskId: id("da tarefa") }, DELETE, ({ taskId }) => astrea.deleteTask(taskId));
+
+// ======================= Compromissos =======================
+
+const appointmentShape = {
+  description: z.string().min(1).describe("Título do compromisso"),
+  date,
+  start: time.optional().describe("Início HH:MM (padrão 09:00)"),
+  end: time.optional().describe("Fim HH:MM (padrão = início)"),
+  allDay: z.boolean().optional(),
+  caseId: z.string().optional(),
+  details: z.string().optional().describe("Observações"),
+  address: z.string().optional(),
+  responsibleId: z.string().optional(),
+};
+
+tool("astrea_get_appointment", "Detalhe do compromisso", "Detalhes de um compromisso da agenda.",
+  { appointmentId: id("do compromisso") }, READ, ({ appointmentId }) => astrea.getAppointment(appointmentId));
+
+tool("astrea_create_appointment", "Criar compromisso", "Cria um compromisso (evento) na agenda.",
+  appointmentShape, WRITE, (a) => astrea.createAppointment(a));
+
+tool("astrea_update_appointment", "Editar compromisso",
+  "Regrava um compromisso existente com os dados informados (informe todos os campos desejados).",
+  { appointmentId: id("do compromisso"), ...appointmentShape }, WRITE,
+  ({ appointmentId, ...a }) => astrea.updateAppointment(appointmentId, a));
+
+tool("astrea_delete_appointment", "Excluir compromisso",
+  "Exclui um compromisso da agenda. AÇÃO DESTRUTIVA: confirme antes.",
+  { appointmentId: id("do compromisso") }, DELETE, ({ appointmentId }) => astrea.deleteAppointment(appointmentId));
+
+// ======================= Publicações =======================
+
+tool("astrea_list_clippings", "Publicações / intimações",
+  "Lista publicações. Status: RECEIVED (recebidas), ASSIGNED (vinculadas), REJECTED (descartadas).",
   {
-    title: "Tarefas do processo/caso",
-    description: "Lista as tarefas de um processo/caso para um usuário (padrão: usuário logado).",
-    inputSchema: { caseId: z.string(), userId: z.string().optional() },
-    annotations: readOnly,
-  },
-  ({ caseId, userId }) =>
-    run(async () => client.request("GET", `/tasks/case/${enc(caseId)}/user/${enc(await userIdOr(userId))}`)),
-);
+    status: z.enum(["RECEIVED", "ASSIGNED", "REJECTED"]).default("RECEIVED"),
+    page: z.number().int().min(0).default(0),
+    limit: z.number().int().min(1).max(100).default(30),
+    caseId: z.string().optional(),
+  }, READ,
+  ({ status, ...o }) => astrea.listClippings(status, o));
 
-server.registerTool(
-  "astrea_get_case_appointments",
+// ======================= Acesso genérico =======================
+
+tool("astrea_request", "Chamada genérica (API REST v2)",
+  "Chamada autenticada a qualquer rota de /api/v2 do Astrea. Métodos diferentes de GET ALTERAM dados: confirme antes.",
   {
-    title: "Compromissos do processo/caso",
-    description: "Lista os compromissos/agenda vinculados a um processo/caso.",
-    inputSchema: { caseId: z.string() },
-    annotations: readOnly,
-  },
-  ({ caseId }) => run(() => client.request("GET", `/appointments/case/${enc(caseId)}`)),
-);
+    method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
+    path: z.string().describe("Caminho relativo a /api/v2, ex.: /case/123/customers"),
+    query: z.record(z.any()).optional(),
+    body: z.any().optional(),
+  }, DELETE,
+  ({ method, path, query, body }) => client.request(method, path, body, { query }));
 
-// ---------- Contatos ----------
-
-server.registerTool(
-  "astrea_get_contact",
+tool("astrea_endpoint", "Chamada genérica (Cloud Endpoints)",
+  "Chama /_ah/api/<api>/v1/<método> (APIs: folders, calendar, workspace, contacts, histories, clippings, users...). " +
+  "Pode alterar dados: confirme antes.",
   {
-    title: "Detalhes do contato",
-    description: "Retorna os detalhes de um contato/cliente pelo ID.",
-    inputSchema: { contactId: z.string() },
-    annotations: readOnly,
-  },
-  ({ contactId }) => run(() => client.request("GET", `/contact/${enc(contactId)}/details`)),
-);
-
-server.registerTool(
-  "astrea_find_contact_by_document",
-  {
-    title: "Buscar contato por CPF/CNPJ",
-    description: "Procura contatos pelo número de documento (CPF/CNPJ, só dígitos).",
-    inputSchema: { docNumber: z.string() },
-    annotations: readOnly,
-  },
-  ({ docNumber }) =>
-    run(() => client.request("GET", `/contact/query/doc/${enc(docNumber.replace(/\D/g, ""))}`)),
-);
-
-// ---------- Publicações (clippings) ----------
-
-server.registerTool(
-  "astrea_list_clippings",
-  {
-    title: "Publicações / intimações",
-    description:
-      "Lista publicações (clippings) por status para um usuário (padrão: usuário logado). " +
-      "Status comuns: NEW, READ, DISCARDED.",
-    inputSchema: { status: z.string().default("NEW"), userId: z.string().optional() },
-    annotations: readOnly,
-  },
-  ({ status, userId }) =>
-    run(async () =>
-      client.request("GET", `/clippings/status/${enc(status)}/user/${enc(await userIdOr(userId))}`),
-    ),
-);
-
-server.registerTool(
-  "astrea_get_clipping",
-  {
-    title: "Detalhe da publicação",
-    description: "Retorna uma publicação (clipping) pelo ID.",
-    inputSchema: { clippingId: z.string() },
-    annotations: readOnly,
-  },
-  ({ clippingId }) => run(() => client.request("GET", `/clippings/${enc(clippingId)}`)),
-);
-
-// ---------- Acesso genérico ----------
-
-server.registerTool(
-  "astrea_request",
-  {
-    title: "Chamada genérica à API REST do Astrea",
-    description:
-      "Faz uma chamada autenticada a qualquer rota da API REST v2 do Astrea (base: /api/v2). " +
-      "Ex.: GET /deadlines, POST /contact/query/user. Métodos diferentes de GET ALTERAM dados no Astrea: " +
-      "confirme com o usuário antes de usá-los.",
-    inputSchema: {
-      method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
-      path: z.string().describe("Caminho relativo a /api/v2, ex.: /case/123/details"),
-      query: z.record(z.any()).optional(),
-      body: z.any().optional(),
-    },
-    annotations: { destructiveHint: true, openWorldHint: true },
-  },
-  ({ method, path, query, body }) => run(() => client.request(method, path, body, { query })),
-);
-
-server.registerTool(
-  "astrea_endpoint",
-  {
-    title: "Chamada a método do Cloud Endpoints do Astrea",
-    description:
-      "Chama um método legado em /_ah/api/<api>/v1/<método> (ex.: api 'folders'). " +
-      "Pode alterar dados: confirme com o usuário antes de usar para escrita.",
-    inputSchema: {
-      api: z.string().describe("Nome da API, ex.: folders, astrea"),
-      method: z.string().describe("Caminho do método após /v1/"),
-      httpMethod: z.enum(["GET", "POST", "PUT", "DELETE"]).default("POST"),
-      query: z.record(z.any()).optional(),
-      body: z.any().optional(),
-    },
-    annotations: { destructiveHint: true, openWorldHint: true },
-  },
-  ({ api, method, httpMethod, query, body }) =>
-    run(() => client.endpoint(api, method, body, httpMethod, query)),
-);
+    api: z.string(),
+    method: z.string().describe("Nome do método, ex.: getCaseById"),
+    httpMethod: z.enum(["GET", "POST", "PUT", "DELETE"]).default("POST"),
+    query: z.record(z.any()).optional(),
+    body: z.any().optional(),
+  }, DELETE,
+  ({ api, method, httpMethod, query, body }) => client.endpoint(api, method, body, httpMethod, query));
 
 async function main() {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  await server.connect(new StdioServerTransport());
   const shutdown = async () => {
     await client.logout().catch(() => {});
     process.exit(0);

@@ -53,25 +53,32 @@ claude mcp add astrea \
 
 ## Ferramentas
 
-| Ferramenta | O que faz |
-|---|---|
-| `astrea_whoami` | Dados do usuário logado (sem token) |
-| `astrea_list_active_users` | Usuários ativos do escritório |
-| `astrea_query_cases` | Busca processos/casos (`POST /case/query`) |
-| `astrea_get_case` | Detalhes de um processo/caso |
-| `astrea_get_case_customers` | Clientes de um processo/caso |
-| `astrea_get_case_history` | Resumo dos andamentos |
-| `astrea_query_history` | Consulta de históricos com filtros |
-| `astrea_get_case_tasks` | Tarefas de um processo/caso |
-| `astrea_get_case_appointments` | Compromissos de um processo/caso |
-| `astrea_get_contact` | Detalhes de um contato |
-| `astrea_find_contact_by_document` | Contato por CPF/CNPJ |
-| `astrea_list_clippings` | Publicações/intimações por status |
-| `astrea_get_clipping` | Detalhe de uma publicação |
-| `astrea_request` | Chamada genérica à API REST v2 (`/api/v2/...`) |
-| `astrea_endpoint` | Chamada genérica aos métodos legados (`/_ah/api/<api>/v1/...`) |
+Todas foram testadas contra a API real (criar → editar → ler → excluir, com limpeza no final).
 
-As ferramentas genéricas aceitam métodos de escrita (POST/PUT/DELETE) e estão marcadas como destrutivas, para que o cliente peça confirmação antes de usá-las.
+| Área | Leitura | Escrita |
+|---|---|---|
+| Geral | `astrea_whoami`, `astrea_list_users`, `astrea_search` | — |
+| Processos e casos | `astrea_list_cases`, `astrea_get_case`, `astrea_get_case_customers`, `astrea_list_case_events` (tarefas, compromissos, prazos, audiências) | `astrea_create_case`, `astrea_update_case`, `astrea_delete_case` |
+| Andamentos | `astrea_get_case_history`, `astrea_get_history` | `astrea_add_history`, `astrea_update_history`, `astrea_delete_history` |
+| Contatos | `astrea_list_contacts`, `astrea_get_contact`, `astrea_find_contact_by_document` | `astrea_create_contact`, `astrea_update_contact`, `astrea_delete_contact` |
+| Tarefas | `astrea_list_task_lists`, `astrea_get_task` | `astrea_create_task`, `astrea_update_task`, `astrea_set_task_done`, `astrea_delete_task` |
+| Agenda | `astrea_get_appointment` | `astrea_create_appointment`, `astrea_update_appointment`, `astrea_delete_appointment` |
+| Publicações | `astrea_list_clippings` (RECEIVED, ASSIGNED, REJECTED) | — |
+| Genéricas | — | `astrea_request` (`/api/v2/...`), `astrea_endpoint` (`/_ah/api/...`) |
+
+Ferramentas de exclusão e as genéricas são marcadas como destrutivas, para o cliente pedir confirmação.
+
+Limitações conhecidas:
+- Prazos e audiências só podem ser lidos (`astrea_list_case_events`); no Astrea eles nascem de processos judiciais/publicações.
+- `astrea_create_case` cria casos (não judiciais), sempre privados. Processos judiciais são cadastrados pela busca automática do Astrea.
+- Horários de compromissos e andamentos são interpretados no horário de Brasília (UTC−3).
+
+## Testes
+
+```bash
+npm run smoke            # leitura + escrita (cria e apaga registros "TESTE MCP")
+npm run smoke -- --read  # somente leitura
+```
 
 ## Como a API funciona
 
@@ -84,7 +91,7 @@ Mapeado a partir do front-end web do Astrea:
 - Logout: `POST /session/logout`
 - Parte das operações usa Google Cloud Endpoints em `/_ah/api/<api>/v1/<método>`, com o header `AstreaWeb: true`.
 
-Os formatos dos corpos de consulta (`/case/query`, `/historical/query-history`) ainda não foram validados contra a API real. Para descobrir os filtros, abra o DevTools do navegador na aba **Network** enquanto usa o app e copie o payload.
+Os métodos do Cloud Endpoints têm documento de discovery público em `/_ah/api/discovery/v1/apis`.
 
 ## Licença
 
